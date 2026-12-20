@@ -28,19 +28,17 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn new(id: TrayIconId, attrs: TrayIconAttributes) -> crate::Result<Self> {
-        let handle = StatusNotifierTray {
-            id,
-            icon: attrs
-                .icon
-                .map(|icon| icon.inner.into())
-                .into_iter()
-                .collect(),
-            title: attrs.title.unwrap_or_default(),
-            tooltip: attrs.tooltip.unwrap_or_default(),
-            status: ksni::Status::Active,
-            menu_snapshot: attrs.menu.as_ref().map(|menu| menu.snapshot_handle()),
-        }
-        .spawn()?;
+        Self::new_with_icon_name(id, attrs, String::new(), None)
+    }
+
+    pub(crate) fn new_with_icon_name(
+        id: TrayIconId,
+        attrs: TrayIconAttributes,
+        icon_name: String,
+        icon_theme_path: Option<&Path>,
+    ) -> crate::Result<Self> {
+        let (tray, menu) = StatusNotifierTray::new(id, attrs, icon_name, icon_theme_path);
+        let handle = tray.spawn()?;
 
         let (menu_watcher_thread_shutdown_tx, menu_watcher_thread_shutdown_rx) = unbounded();
 
@@ -56,7 +54,7 @@ impl TrayIcon {
             handle,
             menu_watcher_thread_shutdown_tx,
             menu_watcher_thread: Some(menu_watcher_thread),
-            menu: attrs.menu,
+            menu,
         })
     }
 
@@ -140,6 +138,8 @@ fn watch_menu_changes(handle: Handle<StatusNotifierTray>, shutdown: Receiver<()>
 pub(super) struct StatusNotifierTray {
     id: TrayIconId,
     icon: Vec<ksni::Icon>,
+    icon_name: String,
+    icon_theme_path: String,
     title: String,
     tooltip: String,
     status: ksni::Status,
@@ -147,6 +147,31 @@ pub(super) struct StatusNotifierTray {
 }
 
 impl StatusNotifierTray {
+    fn new(
+        id: TrayIconId,
+        attrs: TrayIconAttributes,
+        icon_name: String,
+        icon_theme_path: Option<&Path>,
+    ) -> (Self, Option<Box<dyn ContextMenu>>) {
+        let tray = Self {
+            id,
+            icon: attrs
+                .icon
+                .map(|icon| icon.inner.into())
+                .into_iter()
+                .collect(),
+            icon_name,
+            icon_theme_path: icon_theme_path
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            title: attrs.title.unwrap_or_default(),
+            tooltip: attrs.tooltip.unwrap_or_default(),
+            status: ksni::Status::Active,
+            menu_snapshot: attrs.menu.as_ref().map(|menu| menu.snapshot_handle()),
+        };
+        (tray, attrs.menu)
+    }
+
     fn emit_click(&self, x: i32, y: i32, button: MouseButton) {
         TrayIconEvent::send(TrayIconEvent::Click {
             id: self.id.clone(),
@@ -179,6 +204,14 @@ impl ksni::Tray for StatusNotifierTray {
         self.status
     }
 
+    fn icon_name(&self) -> String {
+        self.icon_name.clone()
+    }
+
+    fn icon_theme_path(&self) -> String {
+        self.icon_theme_path.clone()
+    }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.icon.clone()
     }
@@ -200,4 +233,43 @@ impl ksni::Tray for StatusNotifierTray {
     }
 
     fn menu_about_to_show(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksni::Tray;
+
+    #[test]
+    fn advertises_a_named_icon_and_its_pixmap_fallback() {
+        let attrs = TrayIconAttributes {
+            icon: Some(Icon::from_rgba(vec![0x11, 0x22, 0x33, 0xff], 1, 1).unwrap()),
+            ..Default::default()
+        };
+        let path = Path::new("/opt/turnout/share/icons");
+        let (tray, _) = StatusNotifierTray::new(
+            TrayIconId::new_unique(),
+            attrs,
+            "turnout-tray-symbolic".into(),
+            Some(path),
+        );
+        assert_eq!(tray.icon_name(), "turnout-tray-symbolic");
+        assert_eq!(tray.icon_theme_path(), path.to_str().unwrap());
+        let pixmap = tray.icon_pixmap();
+        assert_eq!(pixmap.len(), 1);
+        assert_eq!((pixmap[0].width, pixmap[0].height), (1, 1));
+        assert_eq!(pixmap[0].data, [0xff, 0x11, 0x22, 0x33]);
+    }
+
+    #[test]
+    fn an_unset_icon_name_and_path_are_empty() {
+        let (tray, _) = StatusNotifierTray::new(
+            TrayIconId::new_unique(),
+            TrayIconAttributes::default(),
+            String::new(),
+            None,
+        );
+        assert!(tray.icon_name().is_empty());
+        assert!(tray.icon_theme_path().is_empty());
+    }
 }

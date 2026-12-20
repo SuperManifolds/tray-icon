@@ -264,6 +264,8 @@ impl Default for TrayIconAttributes {
 pub struct TrayIconBuilder {
     id: TrayIconId,
     attrs: TrayIconAttributes,
+    #[cfg(all(target_os = "linux", feature = "ksni"))]
+    named_icon: Option<(String, Option<PathBuf>)>,
 }
 
 impl TrayIconBuilder {
@@ -273,7 +275,7 @@ impl TrayIconBuilder {
     pub fn new() -> Self {
         Self {
             id: TrayIconId::new_unique(),
-            attrs: TrayIconAttributes::default(),
+            ..Self::default()
         }
     }
 
@@ -302,6 +304,20 @@ impl TrayIconBuilder {
     ///   Setting an empty [`Menu`](crate::menu::Menu) is enough.
     pub fn with_icon(mut self, icon: Icon) -> Self {
         self.attrs.icon = Some(icon);
+        self
+    }
+
+    /// Set a themed icon name for the StatusNotifierItem.
+    ///
+    /// The host looks up `name` in its icon theme. `theme_path` adds an optional
+    /// search path (for example, the application's bundled icons directory).
+    /// An icon set with [`Self::with_icon`] is still advertised as a pixmap for
+    /// hosts that cannot resolve the name or only support pixmaps.
+    ///
+    /// **Linux with the `ksni` feature only.**
+    #[cfg(all(target_os = "linux", feature = "ksni"))]
+    pub fn with_icon_name(mut self, name: impl Into<String>, theme_path: Option<PathBuf>) -> Self {
+        self.named_icon = Some((name.into(), theme_path));
         self
     }
 
@@ -381,6 +397,19 @@ impl TrayIconBuilder {
 
     /// Builds and adds a new [`TrayIcon`] to the system tray.
     pub fn build(self) -> Result<TrayIcon> {
+        #[cfg(all(target_os = "linux", feature = "ksni"))]
+        if let Some((name, path)) = self.named_icon {
+            let tray = platform_impl::TrayIcon::new_with_icon_name(
+                self.id.clone(),
+                self.attrs,
+                name,
+                path.as_deref(),
+            )?;
+            return Ok(TrayIcon {
+                id: self.id,
+                tray: Rc::new(RefCell::new(tray)),
+            });
+        }
         TrayIcon::with_id(self.id, self.attrs)
     }
 }
